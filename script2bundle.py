@@ -169,7 +169,7 @@ class ApplicationBundle(_FilesystemDictionary):
         super().__init__()
         self.original_path = executable.parent
         self.clean_executable = re.sub(r"[^A-Za-z0-9\.-]+", "", executable.name)
-        self.set_destination("executable")
+        self.destination = self.original_path
         self.set_filename(self.clean_executable)
         self.mkdir(Path("Contents") / Path("Resources"))
         script = FileEntry(executable.read_bytes(), oct(executable.stat().st_mode & 0o777))
@@ -230,12 +230,17 @@ class ApplicationBundle(_FilesystemDictionary):
             Can be 'executable' (same as input file), 'user'
             (~/Applications) or 'system (/Applications).
         """
+        self.destination = self._destination_path(destination)
+
+    def _destination_path(self, destination: str) -> Path:
+        """Resolve a destination without changing the bundle default."""
         if destination == "executable":
-            self.destination = self.original_path
-        elif destination == "system":
-            self.destination = Path("/Applications")
-        elif destination == "user":
-            self.destination = Path.home() / "Applications"
+            return self.original_path
+        if destination == "system":
+            return Path("/Applications")
+        if destination == "user":
+            return Path.home() / "Applications"
+        raise ValueError(f"Unknown bundle destination: {destination}")
 
     def set_icon(self, icon: Path) -> None:
         """
@@ -306,23 +311,30 @@ class ApplicationBundle(_FilesystemDictionary):
         """
         self.CFBundleTypeRole = role
 
-    def write_bundle(self) -> Path:
+    def write_bundle(self, destination: Optional[str] = None) -> Path:
         """
         Write the bundle to the disk.
+
+        Parameters
+        ----------
+        destination : str, optional
+            Override the default for this write only. Choose 'user',
+            'system' or 'executable' (next to the input file).
 
         Returns
         -------
         Path
             The path and filename of the application bundle.
         """
-        destination = self.destination / Path(self.filename)
-        if destination.exists():
-            shutil.rmtree(destination)
+        root = self.destination if destination is None else self._destination_path(destination)
+        bundle_path = root / self.filename
+        if bundle_path.exists():
+            shutil.rmtree(bundle_path)
         plist = plistlib.dumps(self.plist_dict)
         plist = FileEntry(plist, None)
         self.save_file(Path("Contents") / Path("Info.plist"), plist)
-        self.write_all_to_disk(destination)
-        return destination
+        self.write_all_to_disk(bundle_path)
+        return bundle_path
 
     def _is_valid_domain(self, domain: str) -> bool:
         """
@@ -498,12 +510,10 @@ def main():
     if args.terminal:
         executable = _create_launcher(executable)
     vfs = ApplicationBundle(executable)
-    if args.destination:
-        vfs.set_destination(args.destination)
     if args.filename:
         vfs.set_filename(args.filename)
     else:
-        vfs.set_filename(app_executable)
+        vfs.set_filename(Path(app_executable).name)
     if args.CFBundleDisplayName:
         vfs.set_CFBundleDisplayName(args.CFBundleDisplayName)
     if args.CFBundleIconFile:
@@ -512,7 +522,7 @@ def main():
         vfs.set_CFBundleTypeRole(args.CFBundleTypeRole)
     if args.extension:
         vfs.set_extension(args.extension)
-    appname = vfs.write_bundle()
+    appname = vfs.write_bundle(destination=args.destination)
     # Launch if requested;
     # sleep required to allow the system to recognize the new app
     if args.launch:
